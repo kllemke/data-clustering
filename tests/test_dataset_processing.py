@@ -11,7 +11,7 @@ import pytest
 from pandas.api.types import is_numeric_dtype
 
 from data_clustering.dataset_info import display_dataset_info, get_dataset_info, identify_column_types
-from data_clustering.preprocessing import (
+from data_clustering.preprocessing.preprocessing import (
     PreprocessingError,
     detect_column_types,
     preprocess_dataset,

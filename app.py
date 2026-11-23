@@ -13,7 +13,7 @@ import streamlit as st
 
 from data_clustering.analysis import TABLE_EXTENSIONS, analyze_dataframe, analyze_file, load_table
 from data_clustering.dataset_info import PREVIEW_ROW_COUNT
-from data_clustering.preprocessing import PreprocessingError, preprocess_dataset
+from data_clustering.preprocessing.preprocessing import PreprocessingError, preprocess_dataset
 
 
 SUPPORTED_TYPES = [

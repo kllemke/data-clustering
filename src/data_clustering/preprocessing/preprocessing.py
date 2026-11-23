@@ -15,8 +15,8 @@ from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from .dataset_info import get_dataset_info
-from .detection.column_types import identify_column_types
+from data_clustering.dataset_info import get_dataset_info
+from data_clustering.detection.column_types import identify_column_types
 
 
 class PreprocessingError(ValueError):
