@@ -16,6 +16,7 @@ from .detection.text import analyze_text_column
 from .detection.time_series_dataset import TimeSeriesDatasetProfile, analyze_time_series_dataset
 from .recommendations import AlgorithmRecommendation, recommend_algorithms
 from .dataset_info import get_dataset_info
+from .outliers import detect_outliers
 
 
 TABLE_EXTENSIONS = {".csv", ".tsv", ".txt", ".xlsx", ".xls", ".xlsm", ".json", ".parquet", ".pq"}
@@ -40,6 +41,7 @@ class DatasetAnalysis:
     column_groups: Dict[str, List[Any]] = field(default_factory=dict)
     missing_values_detected: int = 0
     duplicate_rows_detected: int | None = 0
+    outliers: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -55,6 +57,7 @@ class DatasetAnalysis:
             "column_groups": self.column_groups,
             "missing_values_detected": self.missing_values_detected,
             "duplicate_rows_detected": self.duplicate_rows_detected,
+            "outliers": self.outliers,
             "recommendations": [recommendation.to_dict() for recommendation in self.recommendations],
         }
 
@@ -184,6 +187,7 @@ def analyze_dataframe(
         column_groups=column_groups,
         missing_values_detected=info["missing_values_detected"],
         duplicate_rows_detected=info["duplicate_rows_detected"],
+        outliers=detect_outliers(dataframe),
     )
 
 
@@ -252,8 +256,11 @@ def _media_recommendations(media: MultimediaProfile) -> List[AlgorithmRecommenda
         ]
     return [
         AlgorithmRecommendation(
-            "Embedding-based clustering (K-means or HDBSCAN)",
-            "Multimedia files require feature extraction before clustering; raw file bytes are not meaningful feature vectors.",
-            ["Extract image, audio, or video embeddings with a suitable pretrained model", "Normalize embeddings", "Compare cluster quality"],
+            "Pixel-based image segmentation",
+            "An uploaded image can be segmented into regions using lightweight RGB and spatial pixel features. Multiple separate images require embeddings or one feature row per file.",
+            ["Downsample the image", "Standardize RGB and relative coordinates", "Run several clustering algorithms", "Compare Silhouette and Calinski-Harabasz results"],
+            risks=["For one image this groups pixels, not separate images", "Raw RGB features ignore texture and semantics", "Large images are downsampled to limit cost"],
+            evaluation=["Silhouette Score", "Calinski-Harabasz Index", "Segment-size distribution"],
+            parameters={"max_side": 48, "features": "red, green, blue, relative_x, relative_y"},
         )
     ]

@@ -1,6 +1,6 @@
 # Data Clustering
 
-This package profiles tabular and multimedia inputs and returns data characteristics with rule-based clustering recommendations. It does not train or execute the recommended algorithms.
+This package profiles tabular, text, time-series, streaming and multimedia inputs and returns transparent clustering recommendations. It can execute lightweight clustering candidates and save every run as a separate JSON file.
 
 ## Install
 
@@ -31,6 +31,45 @@ does not implement TF-IDF, timestamp conversion or multimedia embeddings.
 The prepared table is not a universal input for every recommended algorithm.
 Blank strings are reported separately from pandas missing values and are not
 automatically imputed. Changing the upload clears the previous session results.
+
+## Modality pipelines and clustering runs
+
+The analysis is routed through `build_modality_pipeline`:
+
+- tabular columns use median/mode imputation, scaling and one-hot encoding;
+- text columns use lightweight TF-IDF features;
+- datetime columns receive year, month, day and weekday features;
+- timestamp/sequence column names enable the streaming/time-series route;
+- multimedia files remain metadata-first because pretrained embedding models are not bundled.
+
+The rule engine includes the algorithms named in the provided Oyelade et al.
+survey. The Streamlit and Python APIs execute lightweight implementations of:
+K-Means, PAM, AGNES, DIANA, CURE, CHAMELEON, STING, OPTIGRID, DBSCAN,
+DENCLUE, Fuzzy C-Means, FLAME, SOM and Ensemble Clustering.
+The advanced implementations use reduced-cost approximations and expose their
+parameters explicitly. They are not substitutes for full native implementations.
+
+Every completed or failed requested run is saved as a separate timestamped JSON
+file in `clustering_runs/`. Reports contain the dataset analysis, selected
+pipeline, parameters, seed, cluster assignments, cluster sizes, Silhouette
+Score, Calinski-Harabasz Index and PCA coordinates for visualization.
+
+```python
+from data_clustering import build_modality_pipeline, run_clustering, save_run
+
+pipeline = build_modality_pipeline(dataframe)
+runs = run_clustering(
+    pipeline.features,
+    ["K-Means", "DBSCAN", "Ensemble Clustering"],
+    k_values={"K-Means": 3, "DBSCAN_eps": 0.5, "Ensemble Clustering": 3},
+)
+path = save_run({
+    "source": "example.csv",
+    "pipeline": pipeline.to_dict(),
+    "runs": [run.to_dict() for run in runs],
+})
+print(path)
+```
 
 ## Dataset information and preprocessing API
 

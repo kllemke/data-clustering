@@ -9,5 +9,6 @@ Requires-Dist: Pillow>=10.0.0
 Requires-Dist: openpyxl>=3.1.0
 Requires-Dist: xlrd>=2.0.0
 Requires-Dist: pyarrow>=18.0.0
+Requires-Dist: scikit-learn>=1.2.0
 Provides-Extra: frontend
 Requires-Dist: streamlit>=1.40.0; extra == "frontend"

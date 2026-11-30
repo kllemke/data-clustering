@@ -13,7 +13,10 @@ import streamlit as st
 
 from data_clustering.analysis import TABLE_EXTENSIONS, analyze_dataframe, analyze_file, load_table
 from data_clustering.dataset_info import PREVIEW_ROW_COUNT
-from data_clustering.preprocessing.preprocessing import PreprocessingError, preprocess_dataset
+from data_clustering.preprocessing import PreprocessingError, preprocess_dataset
+from data_clustering.clustering import run_clustering
+from data_clustering.pipeline import build_modality_pipeline, extract_image_pixel_features
+from data_clustering.run_store import list_runs, save_run
 
 
 SUPPORTED_TYPES = [
@@ -123,7 +126,11 @@ def _render_tabular_report(report: Dict[str, Any], dataframe: pd.DataFrame) -> N
         st.json(report)
 
 
-def _render_media_report(report: Dict[str, Any]) -> None:
+def _render_media_report(
+    report: Dict[str, Any],
+    content: bytes | None = None,
+    name: str | None = None,
+) -> None:
     media = report["media"]
     st.subheader("Multimedia overview")
     metric_columns = st.columns(3)
@@ -152,6 +159,125 @@ def _render_media_report(report: Dict[str, Any]) -> None:
             st.json(item.get("metadata", {}))
     st.subheader("Algorithm recommendations")
     _render_recommendations(report)
+
+    image_files = [
+        item for item in media.get("files", [])
+        if item.get("media_type") == "image"
+    ]
+    if content and name and image_files:
+        st.subheader("Image pixel clustering")
+        st.caption(
+            "For one image, clustering is performed on lightweight RGB and spatial "
+            "pixel features. This performs image segmentation, not a cluster comparison "
+            "between several images."
+        )
+        executable = [
+            "K-Means", "PAM", "AGNES", "DIANA", "CURE", "CHAMELEON",
+            "STING", "OPTIGRID", "DBSCAN", "DENCLUE",
+            "Fuzzy C-Means (FCM)", "FLAME", "SOM (Self-Organizing Maps)",
+            "Ensemble Clustering",
+        ]
+        selected = st.multiselect(
+            "Algorithms to execute",
+            executable,
+            default=["K-Means", "DBSCAN", "AGNES"],
+            key="media_clustering_algorithms",
+        )
+        cluster_count = st.slider(
+            "Segments / clusters",
+            min_value=2,
+            max_value=8,
+            value=3,
+            key="media_cluster_count",
+        )
+        seed = st.number_input(
+            "Random seed",
+            min_value=0,
+            max_value=100000,
+            value=42,
+            step=1,
+            key="media_random_seed",
+        )
+        if st.button("Run image clustering", type="primary", disabled=not selected):
+            try:
+                pipeline = extract_image_pixel_features(content)
+                runs = run_clustering(
+                    pipeline.features,
+                    selected,
+                    k_values={
+                        algorithm: int(cluster_count)
+                        for algorithm in selected
+                    },
+                    seed=int(seed),
+                )
+                run_report = {
+                    "source": name,
+                    "analysis": report,
+                    "pipeline": pipeline.to_dict(),
+                    "algorithms_requested": selected,
+                    "n_clusters": int(cluster_count),
+                    "runs": [run.to_dict() for run in runs],
+                    "reproducibility": {
+                        "seed": int(seed),
+                        "pipeline": pipeline.report,
+                        "metric_names": ["Silhouette Score", "Calinski-Harabasz Index"],
+                        "pca": "PCA 2-component visualization; PCA is not used for training",
+                    },
+                }
+                path = save_run(run_report)
+                st.session_state["media_clustering_runs"] = run_report
+                st.session_state["media_clustering_run_path"] = str(path)
+            except Exception as error:
+                st.error(f"Image clustering could not be completed: {error}")
+
+        run_report = st.session_state.get("media_clustering_runs")
+        if run_report:
+            st.success(
+                f"Run saved as: {st.session_state['media_clustering_run_path']}"
+            )
+            rows = [{
+                "Algorithm": run["algorithm"],
+                "Status": run["status"],
+                "Silhouette": run["silhouette_score"],
+                "Calinski-Harabasz": run["calinski_harabasz_score"],
+                "Segments": run["cluster_sizes"],
+                "Warning": run["warning"],
+            } for run in run_report["runs"]]
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            for run in run_report["runs"]:
+                if run["status"] != "completed":
+                    continue
+                with st.expander(f"Details: {run['algorithm']}"):
+                    st.json({
+                        "parameters": run["parameters"],
+                        "cluster_sizes": run["cluster_sizes"],
+                        "silhouette_score": run["silhouette_score"],
+                        "calinski_harabasz_score": run["calinski_harabasz_score"],
+                    })
+                    if run["pca_coordinates"]:
+                        chart = pd.DataFrame(
+                            run["pca_coordinates"],
+                            columns=["PCA 1", "PCA 2"],
+                        )
+                        chart["Segment"] = [str(label) for label in run["labels"]]
+                        st.scatter_chart(
+                            chart,
+                            x="PCA 1",
+                            y="PCA 2",
+                            color="Segment",
+                        )
+            st.download_button(
+                "Download image clustering JSON",
+                data=json.dumps(run_report, indent=2, ensure_ascii=False),
+                file_name=f"{Path(name).stem}-image-clustering-run.json",
+                mime="application/json",
+            )
+
+    elif content and name:
+        st.info(
+            "Audio and video need lightweight stream statistics or modality-specific "
+            "feature extraction before clustering."
+        )
     with st.expander("JSON report"):
         st.json(report)
 
@@ -175,6 +301,8 @@ def _clear_analysis() -> None:
     for key in (
         "analysis_report", "original_dataframe", "processed_dataframe",
         "preprocessing_report", "preprocessing_columns", "processed_columns",
+        "clustering_runs", "clustering_run_path", "pipeline_report",
+        "media_clustering_runs", "media_clustering_run_path",
     ):
         st.session_state.pop(key, None)
 
@@ -192,6 +320,112 @@ def _default_preprocessing_columns(dataframe: pd.DataFrame, report: Dict[str, An
                 and not profile.get("is_datetime") and not profile.get("multimedia")):
             defaults.append(column)
     return defaults
+
+
+def _render_clustering(dataframe: pd.DataFrame, report: Dict[str, Any]) -> None:
+    st.subheader("Clustering runs")
+    st.caption(
+        "This MVP executes lightweight versions of K-Means, PAM, AGNES, DIANA, CURE, "
+        "CHAMELEON, STING, OPTIGRID, DBSCAN, DENCLUE, Fuzzy C-Means, FLAME, SOM and "
+        "Ensemble Clustering."
+    )
+
+    executable = [
+        "K-Means", "PAM", "AGNES", "DBSCAN",
+        "DIANA", "CURE", "CHAMELEON", "STING", "OPTIGRID",
+        "DENCLUE", "Fuzzy C-Means (FCM)", "FLAME",
+        "SOM (Self-Organizing Maps)", "Ensemble Clustering",
+    ]
+    recommended_names = [
+        item["algorithm"] for item in report.get("recommendations", [])
+        if item["algorithm"] in executable
+    ]
+    selected = st.multiselect(
+        "Algorithms to execute",
+        executable,
+        default=recommended_names or ["K-Means", "DBSCAN"],
+        key="clustering_algorithms",
+    )
+    cluster_count = st.slider("Number of clusters", min_value=2, max_value=min(10, max(2, len(dataframe) - 1)), value=3)
+    seed = st.number_input("Random seed", min_value=0, max_value=100000, value=42, step=1)
+
+    if st.button("Run clustering", type="primary", disabled=not selected):
+        try:
+            pipeline = build_modality_pipeline(dataframe)
+            st.session_state["pipeline_report"] = pipeline.to_dict()
+            runs = run_clustering(
+                pipeline.features,
+                selected,
+                k_values={algorithm: int(cluster_count) for algorithm in selected},
+                seed=int(seed),
+            )
+            run_report = {
+                "source": report.get("source"),
+                "analysis": report,
+                "pipeline": pipeline.to_dict(),
+                "algorithms_requested": selected,
+                "n_clusters": int(cluster_count),
+                "runs": [run.to_dict() for run in runs],
+                "reproducibility": {
+                    "seed": int(seed),
+                    "pipeline": pipeline.report,
+                    "metric_names": ["Silhouette Score", "Calinski-Harabasz Index"],
+                    "pca": "PCA 2-component visualization; PCA is not the training matrix",
+                },
+            }
+            path = save_run(run_report)
+            st.session_state["clustering_runs"] = run_report
+            st.session_state["clustering_run_path"] = str(path)
+        except Exception as error:
+            st.error(f"Clustering could not be completed: {error}")
+
+    run_report = st.session_state.get("clustering_runs")
+    if not run_report:
+        return
+
+    st.success(f"Run saved as: {st.session_state['clustering_run_path']}")
+    metric_rows = []
+    for run in run_report["runs"]:
+        metric_rows.append({
+            "Algorithm": run["algorithm"],
+            "Status": run["status"],
+            "Silhouette": run["silhouette_score"],
+            "Calinski-Harabasz": run["calinski_harabasz_score"],
+            "Clusters": run["cluster_sizes"],
+            "Warning": run["warning"],
+        })
+    st.dataframe(pd.DataFrame(metric_rows), use_container_width=True, hide_index=True)
+
+    for run in run_report["runs"]:
+        if run["status"] != "completed":
+            continue
+        with st.expander(f"Details: {run['algorithm']}"):
+            st.json({
+                "parameters": run["parameters"],
+                "cluster_sizes": run["cluster_sizes"],
+                "silhouette_score": run["silhouette_score"],
+                "calinski_harabasz_score": run["calinski_harabasz_score"],
+            })
+            coordinates = run["pca_coordinates"]
+            if coordinates:
+                chart = pd.DataFrame(coordinates, columns=["PCA 1", "PCA 2"])
+                chart["Cluster"] = [str(label) for label in run["labels"]]
+                st.scatter_chart(chart, x="PCA 1", y="PCA 2", color="Cluster")
+            assignment = pd.DataFrame({
+                "row": list(dataframe.index),
+                "cluster": run["labels"],
+            })
+            st.dataframe(assignment, use_container_width=True, hide_index=True)
+
+    with st.expander("Previous clustering run files"):
+        for path in list_runs()[:20]:
+            st.write(str(path))
+    st.download_button(
+        "Download clustering run JSON",
+        data=json.dumps(run_report, indent=2, ensure_ascii=False),
+        file_name=f"{Path(report.get('source') or 'dataset').stem}-clustering-run.json",
+        mime="application/json",
+    )
 
 
 def _render_preprocessing(dataframe: pd.DataFrame, report: Dict[str, Any]) -> None:
@@ -260,7 +494,7 @@ def main() -> None:
     )
     st.caption(
         "Analysis is heuristic. Recommendations are suggestions only; "
-        "the application does not train clustering models."
+        "the application executes lightweight clustering implementations and does not require pretrained models."
     )
 
     uploaded_file = st.file_uploader(
@@ -298,8 +532,9 @@ def main() -> None:
         dataframe = st.session_state["original_dataframe"]
         _render_tabular_report(report, dataframe)
         _render_preprocessing(dataframe, report)
+        _render_clustering(dataframe, report)
     else:
-        _render_media_report(report)
+        _render_media_report(report, content=content, name=uploaded_file.name)
 
     st.download_button(
         "Download JSON report",
